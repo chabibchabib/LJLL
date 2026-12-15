@@ -1,0 +1,206 @@
+load"Element_P4"
+load"Element_P3"
+load"medit"
+load"qf11to25"
+load "gsl"
+load "mmg"
+
+macro dimension 2 // EOM
+include "ffddm.idp"
+
+int nsub = mpisize;            // 1 process per subdomain
+int overlap = 1;               // overlap size
+real tol = 1e-6;
+macro def(i) i //
+macro init(i) i //
+
+func Pk=P3;      // Element utilise (identique au code adaptatif)
+int pp=3;        // Ordre de l'element
+
+int qorder = 25; // Ordre d'integration
+// Labels des bords
+int RBC=376;
+int ABC=12;
+int PMLint = 999;
+real [int] kvals=[50,80,100,150];
+// Geometrie / PML (identique)
+real r =0.7;
+real lengthPML=0.15;
+real R = lengthPML+ r;
+real w = 1;
+real c = 1.;
+real beta = 0.6/0.6;
+int bgamma = 12;
+real length=1;
+real alpha = 7;
+real x0=0.5, y0=0.5;
+real delta = lengthPML;
+real sigma0 = alpha;
+real mExp = 1;
+
+// Source
+real x0s=0.6, y0s=1;
+//real x0s=0.4, y0s=1;
+//real x0s=x0, y0s=y0;
+
+func rhos  = sqrt((x-x0s)^2+(y-y0s)^2);
+func suppsource =1;
+
+real rs = 0.1;
+func chi = (rhos < rs) * (1 - (rhos/rs)^2)^3;
+//func srcrhs = chi * gslsfbesselJ0(k*max(rhos,1e-10));
+macro srcrhs(kk) ( chi * gslsfbesselJ0((kk)*max(rhos,1e-10)) ) //EOM
+func rho  = sqrt((x-x0)^2+(y-y0)^2);
+func d    = max(rho-r, 0.);
+func inPML =(region==1);
+
+func sig     = inPML*sigma0*(d/delta)^mExp;
+func sigInt  = inPML*sigma0*delta/(mExp+1)*(d/delta)^(mExp+1);
+
+func gammarho   = 1. + 1i*sig;
+func gammatheta = 1. + 1i*sigInt/(rho+1e-12);
+
+func dxr = x-x0;
+func dyr = y-y0;
+func rho2 = dxr^2+dyr^2+1e-12;
+
+func A11 = (gammatheta/gammarho)*dxr^2/rho2 + (gammarho/gammatheta)*dyr^2/rho2;
+func A22 = (gammatheta/gammarho)*dyr^2/rho2 + (gammarho/gammatheta)*dxr^2/rho2;
+func A12 = (gammatheta/gammarho - gammarho/gammatheta)*dxr*dyr/rho2;
+macro Grad(u) [dx(u),dy(u)] // EOM
+func gpml = gammarho*gammatheta;
+
+
+/****************************** Bords (identiques) ******************************/
+border bExtPML(t=0, 2*pi){x=0.5+R*cos(t); y=0.5+R*sin(t); label=ABC;}
+
+border a1(t=0.05, 0.15){x=0.4-t;   y=0.2;   label=RBC;}
+border b1(t=0.25,0.75 ){x=0.2;   y=t;   label=RBC;}
+border c1(t=0.05, 0.15){x=0.2+t; y=0.8; label=RBC;}
+border d1(t=0.05, 0.55){x=0.4; y=0.8-t;   label=RBC;}
+border a2(t=0.05, 0.15){x=0.8-t;   y=0.2;   label=RBC;}
+border b2(t=0.25,0.75 ){x=0.6;   y=t;   label=RBC;}
+border c2(t=0.05, 0.15){x=0.6+t; y=0.8; label=RBC;}
+border d2(t=0.05, 0.55){x=0.8; y=0.8-t;   label=RBC;}
+
+int Nseg = 2;
+int Narc = 8;
+real[int] cx  = [0.35, 0.35, 0.25, 0.25, 0.75, 0.75, 0.65, 0.65];
+real[int] cy  = [0.25, 0.75, 0.75, 0.25, 0.25, 0.75, 0.75, 0.25];
+real[int] th0 = [0,    pi/2, pi,  -pi/2, 0,    pi/2, pi,  -pi/2];
+real[int] th1 = [-pi/2, 0,   pi/2, -pi,  -pi/2, 0,   pi/2, -pi ];
+real rc = 0.05;
+
+border arcs(t=0,1; i){
+    int ia = i/Nseg;
+    int k  = i%Nseg;
+    real ang = th0[ia] + (th1[ia]-th0[ia])*(k+t)/Nseg;
+    x = cx[ia] + rc*cos(ang);
+    y = cy[ia] + rc*sin(ang);
+    label = RBC;
+}
+
+// local varf 
+NewMacro Varf(varfName, meshName, PhName)
+  varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      - 1./c^2*gpml*u*v
+      + 1./k^2*(dx(u)*(A11*dx(v)+A12*dy(v)) + dy(u)*(A12*dx(v)+A22*dy(v))))
+    + on(RBC, u=0);
+EndMacro
+
+// varf interfaces
+NewMacro VarfRobin(varfName, meshName, PhName)
+    varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      - 1./c^2*gpml*u*v
+      + 1./k^2*(dx(u)*(A11*dx(v)+A12*dy(v)) + dy(u)*(A12*dx(v)+A22*dy(v))))
+    + on(RBC, u=0)+int1d(meshName, ffddminterfacelabel, qforder=qorder)(-1i/k*u*v);;
+EndMacro
+
+NewMacro VarfRhs(varfName, meshName, PhName)
+  varf varfName(unused,v) = int2d(meshName, qforder=qorder)(srcrhs(k)*v)+ on(RBC, unused=0);
+EndMacro
+
+NewMacro VarfIP(varfName, meshName, PhName)
+  varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      + 1./c^2*u*v
+      + 1./k^2*(dx(u)*(dx(v)) + dy(u)*(dy(v))))
+    + on(RBC, u=0);
+EndMacro
+
+/****************************** Maillage + solution (identique) ******************************/
+NewMacro GenerateSolandMesh(k,h,ThIn,uvec,rhsvec,verbosity)
+    mesh ThPML, ThPhys;
+    if(h){
+        real hk, hv, hi, hp;
+        hk =h; hp =h;hv=h;hi=h; // meme pas partout (maillage uniforme)
+        cout<<"Used mesh sizes per region: "<< hk<< " "<<hv<< " "<<hi<< " "<<hp<< " "<<endl;
+        int ndomain = 2*2*pi*r/hv ;
+        int npml =  2*pi*R/(hp) ;
+        int nrectL=0.5/hi;
+        int nrectLinvisible=0.5/hv;
+        int nrectl=0.1/hv;
+        int nk =0.5/hk;
+        int msub = 3;
+        int[int] nn(Narc*Nseg);
+        nn = msub;
+
+        real a  = asin(0.5/r);
+        real b  = asin(0.3/r);
+        real cx = 0.5, cy = 0.5;
+        real dx0 = r*cos(a);
+        border bInvisD(t=-b, b)          { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bHaut(t=b, pi-b)          { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bInvisG(t=pi-b, pi+b)     { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bBas(t=pi+b, 2*pi-b)      { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        int ninv =  2*b/hi;
+        int nv =  (pi-2*b)/hv;
+
+        mesh ThPhys;
+        if(!mpirank){
+            ThPhys= buildmesh(bInvisD(ninv)+ bHaut(nv) + bInvisG(ninv)+ bBas(nv)
+        + a1(max(1,nrectl)) + b1(max(1,nrectLinvisible)) + c1(max(1,nrectl)) + d1(max(1,nk))
+        + a2(max(1,nrectl)) + b2(max(1,nk)) + c2(max(1,nrectl)) + d2(max(1,nrectLinvisible))
+        + arcs(nn));
+        fespace Oh(ThPhys,P1);
+        Oh met = h;
+        int[int] reqE = [PMLint,RBC];
+        ThPhys = mmg2d(ThPhys,hgrad=1.05,mem=20000,metric=met[],requiredEdge =reqE);
+        }
+        broadcast(processor(0),ThPhys);
+
+        mesh ThPML  = buildmesh(bExtPML(npml) + bInvisD(-ninv)+ bHaut(-nv) + bInvisG(-ninv)+ bBas(-nv));
+
+        ThPML= change(ThPML, fregion=1);
+        ThIn = ThPhys + ThPML;
+        if (verbosity) {plot(ThIn,cmm="Mesh INIT");}
+    }
+    ffddmbuildDmeshAug(MB, ThIn, mpiCommWorld)
+    ffddmbuildDfespace(MBFE,MB,complex,def,init,Pk)
+    ffddmsetup(H,MBFE,Varf,VarfOpt)
+    ffddmextendedharmonicgeneosetup(H,Varf,VarfIP)
+    complex[int] rhs(1);
+    ffddmbuildrhs(H,VarfRhs,rhs)
+    MBFEVhi<complex> def(u);
+    //Hverbosity = 2;
+    u[] = HfGMRES(u[], rhs, 1.e-6, 200, "right");
+    if (!mpirank) cout<<" MPI SIZE = "<< mpisize<<endl;
+    //ffddmbuildDfespace(FE, MB, complex, def, init, Pk)
+    uvec.resize(MBFEVhglob.ndof);
+    rhsvec.resize(MBFEVhglob.ndof);
+    HfromVhi(u[],MBFEVhglob,uvec);
+    HfromVhi(rhs,MBFEVhglob,rhsvec);
+
+    fespace UH(ThIn, Pk);
+    UH<complex> uglob;
+    uglob[]= uvec;
+    plot(uglob,fill=1, value=1, cmm="usol");
+EndMacro
+
+
+real h =0.01, k=100;
+complex[int] uvec,rhsvec;
+mesh Th;
+GenerateSolandMesh(k,h,Th,uvec,rhsvec,0)
