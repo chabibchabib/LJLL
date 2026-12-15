@@ -3,6 +3,13 @@
 \usepackage[T1]{fontenc}
 \usepackage[french]{babel}
 \usepackage{graphicx}
+
+\AtBeginSection[]{
+  \begin{frame}{Outline}
+    \tableofcontents[currentsection,sectionstyle=show/shaded,subsectionstyle=hide]
+  \end{frame}
+}
+
 \graphicspath{{figures/}}
 \setbeamertemplate{navigation symbols}{}
 \setbeamertemplate{footline}[frame number]
@@ -32,10 +39,27 @@
 
 % regroupe tout ce qui concerne une source (hors solutions)
 \newcommand{\sourcepart}[2]{%
-  \section{#2}
+  %\section{#2}
   \errframe{#1}{#2}
   \meshframe{#1}{#2}{50}{80}
   \meshframe{#1}{#2}{100}{150}}
+
+  \newcommand{\cvrgceframe}[2]{%
+  \begin{frame}{#1}
+    \centering
+    \includegraphics[width=.95\textwidth,height=.75\textheight,keepaspectratio]{figures/summary/#2_vs_dofs.pdf}
+
+    \includegraphics[width=.95\textwidth,height=.75\textheight,keepaspectratio]{figures/summary/#2_vs_level.pdf}
+
+  \end{frame}}
+
+    \newcommand{\compareframe}[2]{%
+  \begin{frame}{#1}
+    \centering
+    \includegraphics[width=.95\textwidth,height=.75\textheight,keepaspectratio]{results/uniform/figures_uniform/summary/#2_vs_dofs_univsestimates.pdf}
+    \includegraphics[width=.95\textwidth,height=.75\textheight,keepaspectratio]{results/uniform/figures_uniform/summary/#2_vs_level_univsestimates.pdf}
+
+  \end{frame}}
 
 \title{Local mesh adaptation for Helmholtz problem}
 \subtitle{Errors, meshes and solutions for three source position}
@@ -43,7 +67,7 @@
 
 \begin{document}
 \maketitle
-
+\section{Influence of the Source Term Location}
 % ---- 1) Erreurs + maillages pour chaque position --------------------
 \sourcepart{figures/center}{Source center}
 \sourcepart{figures/top_left}{Source Top Left}
@@ -57,5 +81,14 @@
 \solframe{figures/top_left}{Source Top Left}{100}{150}
 \solframe{figures/top_right}{Source Top Right}{50}{80}
 \solframe{figures/top_right}{Source Top Right}{100}{150}
+% ---- 3) convergence --------------------------------
+\section{Convergence vs. Number of Iterations and DoFs}
 
+\cvrgceframe{Relative $H_k^1$ Error}{H1k}
+\cvrgceframe{Relative $L^2$ Error}{L2}
+% ---- 3) compareframe --------------------------------
+\section{Comparison of Uniform and Estimate-Based Mesh Refinement}
+
+\compareframe{Uniform vs Estimates mesh refinement ($H_k^1$ Error)}{H1k}
+\compareframe{Uniform vs Estimates mesh refinement (Relative $L^2$ Error)}{L2}
 \end{document}
