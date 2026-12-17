@@ -1,0 +1,407 @@
+load"Element_P4"
+load"Element_P3"
+load"medit"
+load"qf11to25"
+load "gsl"
+load "mmg"
+
+macro dimension 2 // EOM
+include "ffddm.idp"
+
+int nsub = mpisize;            // 1 process per subdomain
+int overlap = 1;               // overlap size
+real tol = 1e-6;
+macro def(i) i //
+macro init(i) i //
+
+func Pk=P3;      // Element utilise 
+int pp=3;        // Ordrer 
+
+int qorder = 25; // Ordrer integration
+// Labels  edges
+int RBC=376;
+int ABC=12;
+int PMLint = 999;
+real [int] kvals=[50,80,100,150];
+// Geometry / PML 
+real r =0.7;
+real lengthPML=0.15;
+real R = lengthPML+ r;
+real w = 1;
+real c = 1.;
+real beta = 0.6/0.6;
+int bgamma = 12;
+real length=1;
+real alpha = 7;
+real x0=0.5, y0=0.5;
+real delta = lengthPML;
+real sigma0 = alpha;
+real mExp = 1;
+
+// Source position
+string srclocation, reftype;
+reftype ="estimates";
+real x0s,y0s;
+real[int] Tabx0s=[0.6,0.4,x0];
+real[int] Taby0s=[1,1,y0];
+string[int] Tabsrclocation=["top_right","top_left","center"];
+
+
+func rho  = sqrt((x-x0)^2+(y-y0)^2);
+func d    = max(rho-r, 0.);
+func inPML =(region==1);
+
+func sig     = inPML*sigma0*(d/delta)^mExp;
+func sigInt  = inPML*sigma0*delta/(mExp+1)*(d/delta)^(mExp+1);
+
+func gammarho   = 1. + 1i*sig;
+func gammatheta = 1. + 1i*sigInt/(rho+1e-12);
+
+func dxr = x-x0;
+func dyr = y-y0;
+func rho2 = dxr^2+dyr^2+1e-12;
+
+func A11 = (gammatheta/gammarho)*dxr^2/rho2 + (gammarho/gammatheta)*dyr^2/rho2;
+func A22 = (gammatheta/gammarho)*dyr^2/rho2 + (gammarho/gammatheta)*dxr^2/rho2;
+func A12 = (gammatheta/gammarho - gammarho/gammatheta)*dxr*dyr/rho2;
+macro Grad(u) [dx(u),dy(u)] // EOM
+func gpml = gammarho*gammatheta;
+
+
+/****************************** borders  ******************************/
+border bExtPML(t=0, 2*pi){x=0.5+R*cos(t); y=0.5+R*sin(t); label=ABC;}
+
+border a1(t=0.05, 0.15){x=0.4-t;   y=0.2;   label=RBC;}
+border b1(t=0.25,0.75 ){x=0.2;   y=t;   label=RBC;}
+border c1(t=0.05, 0.15){x=0.2+t; y=0.8; label=RBC;}
+border d1(t=0.05, 0.55){x=0.4; y=0.8-t;   label=RBC;}
+border a2(t=0.05, 0.15){x=0.8-t;   y=0.2;   label=RBC;}
+border b2(t=0.25,0.75 ){x=0.6;   y=t;   label=RBC;}
+border c2(t=0.05, 0.15){x=0.6+t; y=0.8; label=RBC;}
+border d2(t=0.05, 0.55){x=0.8; y=0.8-t;   label=RBC;}
+
+int Nseg = 2;
+int Narc = 8;
+real[int] cx  = [0.35, 0.35, 0.25, 0.25, 0.75, 0.75, 0.65, 0.65];
+real[int] cy  = [0.25, 0.75, 0.75, 0.25, 0.25, 0.75, 0.75, 0.25];
+real[int] th0 = [0,    pi/2, pi,  -pi/2, 0,    pi/2, pi,  -pi/2];
+real[int] th1 = [-pi/2, 0,   pi/2, -pi,  -pi/2, 0,   pi/2, -pi ];
+real rc = 0.05;
+
+border arcs(t=0,1; i){
+    int ia = i/Nseg;
+    int k  = i%Nseg;
+    real ang = th0[ia] + (th1[ia]-th0[ia])*(k+t)/Nseg;
+    x = cx[ia] + rc*cos(ang);
+    y = cy[ia] + rc*sin(ang);
+    label = RBC;
+}
+
+// local varf 
+NewMacro Varf(varfName, meshName, PhName)
+  varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      - 1./c^2*gpml*u*v
+      + 1./k^2*(dx(u)*(A11*dx(v)+A12*dy(v)) + dy(u)*(A12*dx(v)+A22*dy(v))))
+    + on(RBC, u=0);
+EndMacro
+
+// varf interfaces
+NewMacro VarfRobin(varfName, meshName, PhName)
+    varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      - 1./c^2*gpml*u*v
+      + 1./k^2*(dx(u)*(A11*dx(v)+A12*dy(v)) + dy(u)*(A12*dx(v)+A22*dy(v))))
+    + on(RBC, u=0)+int1d(meshName, ffddminterfacelabel, qforder=qorder)(-1i/k*u*v);;
+EndMacro
+// varf rhs
+NewMacro VarfRhs(varfName, meshName, PhName)
+func rhos  = sqrt((x-x0s)^2+(y-y0s)^2);
+real rs = 0.1;
+func chi = (rhos < rs) * (1 - (rhos/rs)^2)^3;
+macro srcrhs(kk) ( chi * gslsfbesselJ0((kk)*max(rhos,1e-10)) ) //EOM
+  varf varfName(unused,v) = int2d(meshName, qforder=qorder)(srcrhs(k)*v)+ on(RBC, unused=0);
+EndMacro
+
+NewMacro VarfIP(varfName, meshName, PhName)
+  varf varfName(u,v) =
+    int2d(meshName, qforder=qorder)(
+      + 1./c^2*u*v
+      + 1./k^2*(dx(u)*(dx(v)) + dy(u)*(dy(v))))
+    + on(RBC, u=0);
+EndMacro
+
+// save sol
+NewMacro SaveSol(Th, uh, fname)
+{
+    fespace P1s(Th, Pk);
+    P1s<complex> us1 = uh;
+    P1s xs = x, ys = y;
+    ofstream fs(fname);
+    fs.precision(10);
+    fs << "x y re" << endl;
+    for (int ii = 0; ii < P1s.ndof; ii++)
+        fs << xs[][ii] << " " << ys[][ii] << " " << real(us1[][ii]) << endl;
+}
+EndMacro
+
+// Communication Matrix (norm L2->L2 of the restriction of the resolvent )
+real [int][int] CommMatrix;
+CommMatrix.resize(4);
+for (int i =0; i<4;i++){
+    CommMatrix[i].resize(4);
+
+}
+// Define the different regions of the mesh  ( 0 Trapping / 1 Visible / 2 Invisible / 3 PML)
+func int defineregions(){
+    if ( (x>0.37 && x<0.63) &&(y>0.25 && y<0.75) && rho <r ) return 0;
+    if ( (y>0.75) && rho <r) return 1;
+    if ( y<0.25 && rho <r) return 1;
+    if ( (x<0.4 ) &&(y>0.25 && y<0.75) && rho <r) return 2;
+    if ( (x>0.6) &&(y>0.25 && y<0.75)&& rho <r) return 2;
+    else return 3;
+
+}
+NewMacro GlobalEstimators(k,ThIn,usol,rhs,EtakVec, verbosity)
+    /******************************** Global Estimators *********************************/
+    fespace Wh(ThIn, P0); // elementwise constant space fct
+    Wh<complex> ww, src,vv;
+    
+    fespace WhP0Edge(ThIn, P0edge); 
+    varf Fwhtowhp0edge(usol,v) = int2d(ThIn)(usol*v);
+    
+    // These following lines are used to comute the sum of the values on the edges of each element
+    matrix Mat = Fwhtowhp0edge(WhP0Edge,Wh);
+    int[int] I(1), J(1);
+    real[int] K(1);
+    [I,J,K] = Mat;
+    K=1;
+    Mat = [I,J,K];
+    Mat.resize(Wh.ndof,WhP0Edge.ndof);
+
+    // strong residual
+    func resFort = 1./k*(dxx(usol) + dyy(usol)) + k*usol + k*rhs;
+    Wh<real> etaVol, wheretomesh,rfort;
+    // var formulation for strong residual
+    varf vLocalResidu(unused, vtest) = int2d(ThIn,qforder=qorder, region==0)( real(resFort*conj(resFort)) *vtest );
+    real[int] etaVolvec = vLocalResidu(0, Wh); 
+    // Volumic term for the estimator
+    etaVol[] =(region==0)*hTriangle^2* etaVolvec; 
+    Wh<real> etaFaces;
+    // jump term (in faces) for the estimator
+    varf JumpTerm(unused, vtest) =intalledges(ThIn )( (label!=PMLint)*(nTonEdge-1)*abs(jump(N.x*dx(usol)+N.y*dy(usol))*conj(jump(N.x*dx(usol)+N.y*dy(usol)) ) ) * vtest
+    );
+    real[int] etaFacesVec = JumpTerm(0, WhP0Edge);
+
+    etaFaces[] =Mat*etaFacesVec;
+    etaFaces = 1./k*(region==0)*hTriangle *etaFaces; // region ==0 to select only the physical domain
+    // Sum of etaFaces  & etaVol
+    Wh<real> etaKF=sqrt(etaFaces +etaVol)*suppsource;
+    EtakVec.resize(etaKF[].n);
+    EtakVec = etaKF[] ;
+EndMacro
+
+// Estimators Per region
+NewMacro RegionEstimators(k,ThIn, Eta, RegId, nReg, pp, EstReg)
+    fespace WhRE(ThIn, P0);
+    int  Nt = ThIn.nt;
+    real r  = ThIn.hmax;
+    WhRE hK = hTriangle, cxP = x, cyP = y;
+    real [int]  Etapregion(nReg);
+    real [int]  hj(nReg);
+    int [int]  NtReg(nReg);
+    real [int]  EtaHkpregion(nReg);
+
+  
+    Etapregion =0;
+    hj =0;
+    NtReg= 0;
+    EtaHkpregion =0;
+    // ---- h_j & EtaK in each region -------------
+    //real[int] hloc(Nt), inner(Nt);
+    for (int j = 0; j < Nt; j++) {
+        Etapregion[RegId[][j]] =  Etapregion[RegId[][j]] + Eta[][j]^2 ; 
+        EtaHkpregion[RegId[][j]] =  EtaHkpregion[RegId[][j]] + Eta[][j]^2*(hK[][j]*k)^(2*pp) ; 
+
+        hj[RegId[][j]] = max(hj[RegId[][j]], hK[][j]);
+        NtReg[RegId[][j]] +=1;
+    }
+
+    // ---- Calculation per region ------------------------------------------
+    real C1 = 1., Cp = 1.;
+    EstReg = 0.;
+
+    for (int  i =0; i<nReg-1;i++){
+        cout << "EtaJ "<<sqrt(Etapregion[i])<<" hj= "<<hj[i]<< "EtaHk "<<sqrt(EtaHkpregion[i])<<endl;
+        for (int Kj=0;Kj<EstReg[].n; Kj++){
+            int j = RegId[][Kj];
+            real hJ = hK[][Kj];
+            real EtaKj = Eta[][Kj];
+            real EtaHKj =  Eta[][Kj]*(hJ*k)^(pp) ;
+            int test =  (i==j) ? 1 : 0;
+            real tmp =(EtaKj*test +Cp*CommMatrix[i][j]*EtaHKj);
+            EstReg[][Kj] +=  tmp;
+
+        }
+    
+    }
+    EstReg=C1*EstReg;// / NtReg[i];
+
+EndMacro
+
+/****************************** Mesh + solution  ******************************/
+NewMacro GenerateSolandMesh(k,h,ThIn,uvec,rhsvec,verbosity)
+    mesh ThPML, ThPhys;
+    if(h){
+        real hk, hv, hi, hp;
+        hk =h; hp =h;hv=h;hi=h; // meme pas partout (maillage uniforme)
+        cout<<"Used mesh sizes per region: "<< hk<< " "<<hv<< " "<<hi<< " "<<hp<< " "<<endl;
+        int ndomain = 2*2*pi*r/hv ;
+        int npml =  2*pi*R/(hp) ;
+        int nrectL=0.5/hi;
+        int nrectLinvisible=0.5/hv;
+        int nrectl=0.1/hv;
+        int nk =0.5/hk;
+        int msub = 3;
+        int[int] nn(Narc*Nseg);
+        nn = msub;
+
+        real a  = asin(0.5/r);
+        real b  = asin(0.3/r);
+        real cx = 0.5, cy = 0.5;
+        real dx0 = r*cos(a);
+        border bInvisD(t=-b, b)          { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bHaut(t=b, pi-b)          { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bInvisG(t=pi-b, pi+b)     { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        border bBas(t=pi+b, 2*pi-b)      { x = cx + r*cos(t); y = cy + r*sin(t); label = PMLint; }
+        int ninv =  2*b/hi;
+        int nv =  (pi-2*b)/hv;
+
+        mesh ThPhys;
+        if(!mpirank){
+            ThPhys= buildmesh(bInvisD(ninv)+ bHaut(nv) + bInvisG(ninv)+ bBas(nv)
+        + a1(max(1,nrectl)) + b1(max(1,nrectLinvisible)) + c1(max(1,nrectl)) + d1(max(1,nk))
+        + a2(max(1,nrectl)) + b2(max(1,nk)) + c2(max(1,nrectl)) + d2(max(1,nrectLinvisible))
+        + arcs(nn), fixedborder=1);
+        fespace Oh(ThPhys,P1);
+        Oh met = h;
+        int[int] reqE = [PMLint,RBC];
+        ThPhys = mmg2d(ThPhys,hgrad=1.05,mem=20000,metric=met[],requiredEdge =reqE);
+        }
+        broadcast(processor(0),ThPhys);
+
+        mesh ThPML  = buildmesh(bExtPML(npml) + bInvisD(-ninv)+ bHaut(-nv) + bInvisG(-ninv)+ bBas(-nv));
+
+        ThPML= change(ThPML, fregion=1);
+        ThIn = ThPhys + ThPML;
+        if (verbosity) {plot(ThIn,cmm="Mesh INIT");}
+    }
+    ffddmbuildDmeshAug(MB, ThIn, mpiCommWorld)
+    ffddmbuildDfespace(MBFE,MB,complex,def,init,Pk)
+    ffddmsetup(H,MBFE,Varf,VarfOpt)
+    ffddmextendedharmonicgeneosetup(H,Varf,VarfIP)
+    complex[int] rhs(1);
+    ffddmbuildrhs(H,VarfRhs,rhs)
+    MBFEVhi<complex> def(u);
+    //Hverbosity = 2;
+    u[] = HfGMRES(u[], rhs, 1.e-10, 200, "right");
+    if (!mpirank) cout<<" MPI SIZE = "<< mpisize<<endl;
+    //ffddmbuildDfespace(FE, MB, complex, def, init, Pk)
+    uvec.resize(MBFEVhglob.ndof);
+    rhsvec.resize(MBFEVhglob.ndof);
+    HfromVhi(u[],MBFEVhglob,uvec);
+    HfromVhi(rhs,MBFEVhglob,rhsvec);
+
+    fespace UH(ThIn, Pk);
+    UH<complex> uglob;
+    uglob[]= uvec;
+    plot(uglob,fill=1, value=1, cmm="usol h= " +string(h));
+EndMacro
+
+/******************* Reference *******************/
+int npplref= 12;
+real k=150,href =2*pi/(k*npplref),h;
+if( !mpirank) cout<<"WAVE NUMBER= "<<k<<" REF NPPL = "<< npplref<<" REF Mesh size h= "<<href<<endl;
+complex[int] uvec,rhsvec;
+
+mesh Thref,ThIn;
+for (int srcid=0;srcid<Tabx0s.n;srcid++){
+  x0s = Tabx0s[srcid];
+  y0s = Taby0s[srcid];
+
+  srclocation =Tabsrclocation[srcid];
+  {
+
+  if(!mpirank)  exec("mkdir -p results/"+reftype+"/"+srclocation+"/");
+  {
+    GenerateSolandMesh(k,href,Thref,uvec,rhsvec,0)
+  }
+  mesh Threfphy;
+  fespace UhrefFull(Thref, Pk);
+  fespace Uhrefphy(Threfphy, Pk);
+  Uhrefphy<complex> usref;
+    string tagk = "k" + int(k);
+  real nL2ref,nH1ref;
+
+
+  if (!mpirank){
+    ofstream ferr("results/"+reftype+"/"+srclocation+"/error_" + tagk + ".dat");
+    ferr.precision(10);
+    UhrefFull<complex> urefF; urefF[] = uvec;
+    Threfphy = trunc(Thref, region==0);
+    usref = urefF;      // interpolation exacte (memes sommets)
+    uvec.resize(0); rhsvec.resize(0);
+    savemesh(Threfphy, "results/"+reftype+"/"+srclocation+"/mesh_ref_" + tagk + ".msh");
+    SaveSol(Threfphy, usref, "results/"+reftype+"/"+srclocation+"/sol_ref_" + tagk + ".dat");
+    nL2ref = sqrt(int2d(Threfphy, qforder=qorder)(abs(usref)^2));
+    nH1ref = sqrt(int2d(Threfphy, qforder=qorder)(                  abs(usref)^2 + (abs(dx(usref))^2 + abs(dy(usref))^2)/k^2));
+
+    ferr << "itration h hmax nt ndofFull ndofPhys errL2 errH1k relL2 relH1k" << endl;
+  }
+  /******************* Uniform refinement *******************/
+
+  int[int] nnpls = [2,4,6,8,10]; //used for k =50
+
+  for (int it = 0; it< nnpls.n; it++ ){
+    string tagit = "k" + int(k)+"it" + int(it);
+    h =2*pi/(k*nnpls[it]);
+    if(!mpirank) cout<<"WAVE NUMBER= "<<k<<" NPPL = "<< nnpls[it]<<" Mesh size h= "<<h<<endl;
+    
+    {
+      GenerateSolandMesh(k,h,ThIn,uvec,rhsvec,0)
+    
+      if(!mpirank){
+        
+        fespace UhInFull(ThIn, Pk);
+        UhInFull<complex> uF; uF[] = uvec;
+        int ndofFull = UhInFull.ndof;
+        ThIn = trunc(ThIn, region==0);
+        fespace UhIn(ThIn, Pk);
+        UhIn<complex> us = uF;      // interpolation exacte (memes sommets)
+        uvec.resize(0); rhsvec.resize(0);
+        savemesh(ThIn, "results/"+reftype+"/"+srclocation+"/mesh_for_" + tagit + ".msh");
+        SaveSol(ThIn, us, "results/"+reftype+"/"+srclocation+"/sol_appro_" + tagit + ".dat");
+        Uhrefphy<complex> usproj = us;
+        //Uhrefphy<complex> diff = usref - usproj;
+        real ErrL2 = sqrt(int2d(Threfphy, qforder=qorder)(abs(usref-us)^2));
+        real ErrH1 = sqrt(int2d(Threfphy, qforder=qorder)((abs(usref-us)^2 + (abs(dx(usref)- dx(us))^2 + abs(dy(usref)- dy(us))^2)/k^2)));
+        real hMean = sqrt(2.*ThIn.area/ThIn.nt);
+        real hMax  = ThIn.hmax;
+        cout<<"k= "<<k<<" itration= "<<it<<" h= "<<h<<" ErrL2= "<<ErrL2
+            <<" ndof= "<<us[].n<<endl;
+        ofstream ferr("results/"+reftype+"/"+srclocation+"/error_" + tagk + ".dat",append);
+        ferr.precision(10);
+        ferr << it << " " << hMean << " " << hMax << " " << ThIn.nt << " "
+            << ndofFull << " " << UhIn.ndof << " "
+            << ErrL2 << " " << ErrH1 << " " << ErrL2/nL2ref << " " << ErrH1/nH1ref << endl;
+        cout<<"ErrL2  rel = "<<ErrL2/nL2ref<< " ErrH1 rel = "<<ErrH1/nH1ref<<endl;
+      } // ENd MPIRANK 0
+    } 
+
+
+  } // ENdFOR
+  } // endfile error
+
+} // END FOR SRCIDX
+
+
